@@ -3,9 +3,9 @@ model:
   model_name: "qwen2.5-coder"
   api_key: ""
 
-# Prove loop only: use a separate OpenAI-compatible server for a local GPU model (e.g. Goedel
-# via vLLM at http://127.0.0.1:8000/v1). Defaults below match `model` so one endpoint works;
-# change these when your prover runs elsewhere.
+# Prove loop only: use a separate OpenAI-compatible server for a local GPU model (e.g. Goedel).
+# Prep: python scripts/setup_goedel_prover.py then scripts/run_goedel_vllm.sh (Linux+CUDA typical).
+# Defaults below match `model` so one endpoint works; point prove_model at the Goedel server when it runs.
 prove_model:
   base_url: "http://127.0.0.1:11434/v1"
   model_name: "qwen2.5-coder"
