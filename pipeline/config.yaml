@@ -1,0 +1,32 @@
+model:
+  base_url: "http://127.0.0.1:11434/v1"
+  model_name: "qwen2.5-coder"
+  api_key: ""
+
+# Prove loop only: use a separate OpenAI-compatible server for a local GPU model (e.g. Goedel
+# via vLLM at http://127.0.0.1:8000/v1). Defaults below match `model` so one endpoint works;
+# change these when your prover runs elsewhere.
+prove_model:
+  base_url: "http://127.0.0.1:11434/v1"
+  model_name: "qwen2.5-coder"
+  api_key: ""
+  # Optional; omit to use timeouts.llm_seconds (long prove generations may need a larger value).
+  # llm_seconds: 1800
+
+paths:
+  # Relative to the directory containing this config file (pipeline/).
+  results_dir: "results"
+  lean_project_root: "lean_stub"
+  c_sources_dir: "c_sources"
+
+limits:
+  max_prove_iterations: 5
+
+gcc:
+  executable: "gcc"
+  standard: "c99"
+
+timeouts:
+  lean_seconds: 120
+  gcc_seconds: 60
+  llm_seconds: 600

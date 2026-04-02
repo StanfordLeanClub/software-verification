@@ -1,0 +1,181 @@
+"""Load pipeline/config.yaml into AppConfig.
+
+Paths in YAML (results_dir, lean_project_root, c_sources_dir) are resolved
+relative to the directory that contains the config file — i.e. pipeline/ when
+using the default layout — not the process cwd.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    base_url: str
+    model_name: str
+    api_key: str
+
+
+@dataclass(frozen=True)
+class PathsConfig:
+    results_dir: Path
+    lean_project_root: Path
+    c_sources_dir: Path
+
+
+@dataclass(frozen=True)
+class LimitsConfig:
+    max_prove_iterations: int
+
+
+@dataclass(frozen=True)
+class GccConfig:
+    executable: str
+    standard: str
+
+
+@dataclass(frozen=True)
+class TimeoutsConfig:
+    lean_seconds: float
+    gcc_seconds: float
+    llm_seconds: float
+
+
+@dataclass(frozen=True)
+class ProveModelConfig:
+    """OpenAI-compatible endpoint for the prove loop (e.g. local GPU / Goedel)."""
+
+    base_url: str
+    model_name: str
+    api_key: str
+    llm_seconds: float
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    model: ModelConfig
+    prove_model: ProveModelConfig
+    paths: PathsConfig
+    limits: LimitsConfig
+    gcc: GccConfig
+    timeouts: TimeoutsConfig
+
+
+def load_config(config_path: Path | None = None) -> AppConfig:
+    if config_path is None:
+        config_path = Path(__file__).resolve().parent / "config.yaml"
+    config_path = config_path.resolve()
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Config not found: {config_path}")
+
+    base = config_path.parent
+    with config_path.open(encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+    if not isinstance(raw, dict):
+        raise ValueError("config.yaml must be a mapping at the top level")
+
+    def req(section: str) -> dict:
+        s = raw.get(section)
+        if not isinstance(s, dict):
+            raise KeyError(f"Missing or invalid section: {section}")
+        return s
+
+    m = req("model")
+    p = req("paths")
+    lim = req("limits")
+    g = req("gcc")
+    t = req("timeouts")
+
+    base_url = m.get("base_url")
+    model_name = m.get("model_name")
+    if not base_url or not isinstance(base_url, str):
+        raise ValueError("model.base_url must be a non-empty string")
+    if not model_name or not isinstance(model_name, str):
+        raise ValueError("model.model_name must be a non-empty string")
+    api_key = m.get("api_key", "") or ""
+    if not isinstance(api_key, str):
+        raise ValueError("model.api_key must be a string")
+
+    results_rel = p.get("results_dir", "results")
+    lean_rel = p.get("lean_project_root", "lean_stub")
+    c_src_rel = p.get("c_sources_dir", "c_sources")
+    if not isinstance(results_rel, str) or not isinstance(lean_rel, str):
+        raise ValueError("paths.results_dir and paths.lean_project_root must be strings")
+    if not isinstance(c_src_rel, str):
+        raise ValueError("paths.c_sources_dir must be a string")
+
+    max_iter = lim.get("max_prove_iterations")
+    if not isinstance(max_iter, int) or max_iter < 1:
+        raise ValueError("limits.max_prove_iterations must be a positive integer")
+
+    gcc_exe = g.get("executable", "gcc")
+    gcc_std = g.get("standard", "c99")
+    if not isinstance(gcc_exe, str) or not isinstance(gcc_std, str):
+        raise ValueError("gcc.executable and gcc.standard must be strings")
+
+    def fnum(name: str, default: float) -> float:
+        v = t.get(name, default)
+        if not isinstance(v, (int, float)) or float(v) <= 0:
+            raise ValueError(f"timeouts.{name} must be a positive number")
+        return float(v)
+
+    llm_default = fnum("llm_seconds", 600.0)
+
+    pm_raw = raw.get("prove_model")
+    if pm_raw is None:
+        prove_cfg = ProveModelConfig(
+            base_url=base_url.rstrip("/"),
+            model_name=model_name,
+            api_key=api_key,
+            llm_seconds=llm_default,
+        )
+    elif isinstance(pm_raw, dict):
+        pb = pm_raw.get("base_url") or base_url
+        pname = pm_raw.get("model_name") or model_name
+        if not isinstance(pb, str) or not pb.strip():
+            raise ValueError("prove_model.base_url must be a non-empty string when prove_model is set")
+        if not isinstance(pname, str) or not pname.strip():
+            raise ValueError("prove_model.model_name must be a non-empty string when prove_model is set")
+        pkey = pm_raw.get("api_key", "") or ""
+        if not isinstance(pkey, str):
+            raise ValueError("prove_model.api_key must be a string")
+        p_llm = pm_raw.get("llm_seconds")
+        if p_llm is None:
+            prove_llm = llm_default
+        elif isinstance(p_llm, (int, float)) and float(p_llm) > 0:
+            prove_llm = float(p_llm)
+        else:
+            raise ValueError("prove_model.llm_seconds must be a positive number when set")
+        prove_cfg = ProveModelConfig(
+            base_url=pb.rstrip("/"),
+            model_name=pname,
+            api_key=pkey,
+            llm_seconds=prove_llm,
+        )
+    else:
+        raise ValueError("prove_model must be a mapping or omitted")
+
+    return AppConfig(
+        model=ModelConfig(
+            base_url=base_url.rstrip("/"),
+            model_name=model_name,
+            api_key=api_key,
+        ),
+        prove_model=prove_cfg,
+        paths=PathsConfig(
+            results_dir=(base / results_rel).resolve(),
+            lean_project_root=(base / lean_rel).resolve(),
+            c_sources_dir=(base / c_src_rel).resolve(),
+        ),
+        limits=LimitsConfig(max_prove_iterations=max_iter),
+        gcc=GccConfig(executable=gcc_exe, standard=gcc_std),
+        timeouts=TimeoutsConfig(
+            lean_seconds=fnum("lean_seconds", 120.0),
+            gcc_seconds=fnum("gcc_seconds", 60.0),
+            llm_seconds=llm_default,
+        ),
+    )
