@@ -31,7 +31,7 @@ def _c_body_lines(c_fence: str) -> list[str]:
 
 def run_generate_tests(
     *,
-    client: ModelClient,
+    tests_client: ModelClient,
     c_source: str,
     lean_defs: str,
     function_name: str,
@@ -42,7 +42,7 @@ def run_generate_tests(
         lean_defs=lean_defs,
         function_name=function_name,
     )
-    raw = client.complete(messages, stage="generate_tests")
+    raw = tests_client.complete(messages, stage="generate_tests")
     (run_dir / "stage_generate_tests_raw.txt").write_text(raw, encoding="utf-8")
 
     lean_fence, c_fence = lean_fence_then_c_fence(raw)

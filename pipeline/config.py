@@ -7,6 +7,7 @@ using the default layout — not the process cwd.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,9 +57,20 @@ class ProveModelConfig:
 
 
 @dataclass(frozen=True)
+class GenerateTestsModelConfig:
+    """OpenAI-compatible endpoint for generate_tests only (e.g. Gemini flash-lite)."""
+
+    base_url: str
+    model_name: str
+    api_key: str
+    llm_seconds: float
+
+
+@dataclass(frozen=True)
 class AppConfig:
     model: ModelConfig
     prove_model: ProveModelConfig
+    generate_tests_model: GenerateTestsModelConfig
     paths: PathsConfig
     limits: LimitsConfig
     gcc: GccConfig
@@ -159,6 +171,46 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     else:
         raise ValueError("prove_model must be a mapping or omitted")
 
+    gtm_raw = raw.get("generate_tests_model")
+    if gtm_raw is None:
+        generate_tests_cfg = GenerateTestsModelConfig(
+            base_url=base_url.rstrip("/"),
+            model_name=model_name,
+            api_key=api_key,
+            llm_seconds=llm_default,
+        )
+    elif isinstance(gtm_raw, dict):
+        gb = gtm_raw.get("base_url") or base_url
+        gname = gtm_raw.get("model_name") or model_name
+        if not isinstance(gb, str) or not gb.strip():
+            raise ValueError(
+                "generate_tests_model.base_url must be a non-empty string when generate_tests_model is set"
+            )
+        if not isinstance(gname, str) or not gname.strip():
+            raise ValueError(
+                "generate_tests_model.model_name must be a non-empty string when generate_tests_model is set"
+            )
+        gkey = gtm_raw.get("api_key", "") or ""
+        if not isinstance(gkey, str):
+            raise ValueError("generate_tests_model.api_key must be a string")
+        if not gkey.strip():
+            gkey = os.environ.get("GEMINI_API_KEY", "")
+        g_llm = gtm_raw.get("llm_seconds")
+        if g_llm is None:
+            tests_llm = llm_default
+        elif isinstance(g_llm, (int, float)) and float(g_llm) > 0:
+            tests_llm = float(g_llm)
+        else:
+            raise ValueError("generate_tests_model.llm_seconds must be a positive number when set")
+        generate_tests_cfg = GenerateTestsModelConfig(
+            base_url=gb.rstrip("/"),
+            model_name=gname,
+            api_key=gkey,
+            llm_seconds=tests_llm,
+        )
+    else:
+        raise ValueError("generate_tests_model must be a mapping or omitted")
+
     return AppConfig(
         model=ModelConfig(
             base_url=base_url.rstrip("/"),
@@ -166,6 +218,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             api_key=api_key,
         ),
         prove_model=prove_cfg,
+        generate_tests_model=generate_tests_cfg,
         paths=PathsConfig(
             results_dir=(base / results_rel).resolve(),
             lean_project_root=(base / lean_rel).resolve(),

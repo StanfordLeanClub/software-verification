@@ -1,17 +1,29 @@
 model:
-  base_url: "http://127.0.0.1:11434/v1"
-  model_name: "qwen2.5-coder"
+  base_url: "http://127.0.0.1:8000/v1"
+  model_name: "goedel-prover-v2-8b"
   api_key: ""
 
 # Prove loop only: use a separate OpenAI-compatible server for a local GPU model (e.g. Goedel).
 # Prep: python scripts/setup_goedel_prover.py then scripts/run_goedel_vllm.sh (Linux+CUDA typical).
 # Defaults below match `model` so one endpoint works; point prove_model at the Goedel server when it runs.
 prove_model:
-  base_url: "http://127.0.0.1:11434/v1"
-  model_name: "qwen2.5-coder"
+  base_url: "http://127.0.0.1:8000/v1"
+  model_name: "goedel-prover-v2-8b"
+
+
   api_key: ""
   # Optional; omit to use timeouts.llm_seconds (long prove generations may need a larger value).
   # llm_seconds: 1800
+
+# Test generation only: OpenAI-compatible Gemini API. Cheapest Gemini 3.x tier (Flash-Lite preview).
+# Omit this block to use the same endpoint as `model` for generate_tests. api_key may be empty if
+# GEMINI_API_KEY is set. Verify model id against https://ai.google.dev/pricing (ids change over time).
+generate_tests_model:
+  base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+  model_name: "gemini-3.1-flash-lite-preview"
+  api_key: ""
+  # Optional; omit to use timeouts.llm_seconds
+  # llm_seconds: 120
 
 paths:
   # Relative to the directory containing this config file (pipeline/).

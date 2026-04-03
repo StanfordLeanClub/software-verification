@@ -38,6 +38,8 @@ Lean uses #eval with IO.println; C uses printf (and may assert the same values).
 Configuration
 -------------
 All runtime knobs live in pipeline/config.yaml (loaded via pipeline.config.load_config).
+The generate_tests stage uses `generate_tests_model` when set (e.g. Gemini OpenAI-compatible URL);
+omit that block to use the main `model` for test generation.
 """
 
 from __future__ import annotations
@@ -134,6 +136,7 @@ def run_single_c_case(
     *,
     config: AppConfig,
     client: ModelClient,
+    tests_client: ModelClient,
     prove_client: ModelClient,
     run_dir: Path,
     c_root: Path,
@@ -160,7 +163,7 @@ def run_single_c_case(
 
     print("[stage] generate_tests …")
     gr = run_generate_tests(
-        client=client,
+        tests_client=tests_client,
         c_source=c_src,
         lean_defs=tr.lean_defs,
         function_name=function_name,
@@ -284,6 +287,16 @@ def main() -> int:
         ),
         llm_timeout=pm.llm_seconds,
     )
+    gtm = config.generate_tests_model
+    tests_client = ModelClient(
+        log_path,
+        model=ModelConfig(
+            base_url=gtm.base_url,
+            model_name=gtm.model_name,
+            api_key=gtm.api_key,
+        ),
+        llm_timeout=gtm.llm_seconds,
+    )
 
     c_root = (args.c_dir or config.paths.c_sources_dir).resolve()
     c_files = _discover_c_files(c_root, recursive=args.recursive_c)
@@ -300,6 +313,7 @@ def main() -> int:
         rc = run_single_c_case(
             config=config,
             client=client,
+            tests_client=tests_client,
             prove_client=prove_client,
             run_dir=run_dir,
             c_root=c_root,
