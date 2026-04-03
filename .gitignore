@@ -12,3 +12,4 @@ elan-init.sh
 .env
 .env.local
 .DS_Store
+TODO.md

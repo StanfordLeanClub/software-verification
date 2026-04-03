@@ -49,6 +49,22 @@ def extract_theorem_block(lean: str) -> str | None:
     return lean[m.start() :].strip()
 
 
+def _theorem_section(module: str) -> str:
+    """Text after ``GENERATED_THEOREMS_MARKER``, or the whole module if the marker is absent."""
+    idx = module.find(GENERATED_THEOREMS_MARKER)
+    if idx < 0:
+        return module.strip()
+    return module[idx + len(GENERATED_THEOREMS_MARKER) :].lstrip()
+
+
+def _sorry_count(text: str) -> int:
+    return len(re.findall(r"\bsorry\b", text))
+
+
+def _theorem_decl_count(text: str) -> int:
+    return len(_THEOREM_DECL.findall(text))
+
+
 def _merge_single_fence(prior_module: str, candidate_fence: str) -> str:
     """Replace whole module if the fence looks complete; else splice theorems after the marker."""
     prior = prior_module.strip()
@@ -68,29 +84,43 @@ def _merge_single_fence(prior_module: str, candidate_fence: str) -> str:
     return f"{prefix}{theorems}\n"
 
 
-def _score_merged_output(prior: str, merged: str, raw_fence: str) -> int:
+def _merge_quality_score(prior: str, merged: str, raw_fence: str) -> tuple[int, int, int, int]:
+    """Lexicographic ordering: higher tuple is better.
+
+    Tiers:
+    - ``(-1, …)``: no change vs prior (discard).
+    - ``(1, …)``: theorem splice; then minimize ``sorry``, maximize declaration count, then length.
+    - ``(3, …)``: full-module replace; same secondary keys so a complete file beats splices.
+
+    This avoids choosing a long all-``sorry`` sketch over a shorter fence that proves theorems
+    (the run where eight ``sorry`` blocks outranked a single finished proof).
+    """
     if merged == prior:
-        return 0
-    if raw_fence.strip() == merged.strip() and looks_like_full_lean_module(raw_fence):
-        return 1_000_000 + len(merged)
-    return len(merged)
+        return (-1, 0, 0, 0)
+    is_full = raw_fence.strip() == merged.strip() and looks_like_full_lean_module(raw_fence)
+    tier = 3 if is_full else 1
+    sec = _theorem_section(merged)
+    sorry_n = _sorry_count(sec)
+    decl_n = _theorem_decl_count(sec)
+    length = len(merged)
+    return (tier, -sorry_n, decl_n, length)
 
 
 def merge_prove_lean_response(prior_module: str, raw_llm_text: str) -> str:
     """Pick the best Lean fence and merge into the prior module (full replace or theorem splice).
 
-    Considers every ```lean block in order so a later "complete proof" fence wins over an
-    earlier sorry sketch.
+    Considers every ```lean block in order. Fences are ranked by: full module vs splice, then
+    fewest ``sorry``, most ``theorem``/``lemma`` heads, then longest merge.
     """
     prior = prior_module.strip()
     fences = lean_fences_in_order(raw_llm_text)
     if not fences:
         return prior
-    best_score = -1
+    best_score: tuple[int, int, int, int] = (-1, 0, 0, 0)
     best_merged = prior
     for fence in fences:
         merged = _merge_single_fence(prior, fence)
-        score = _score_merged_output(prior, merged, fence)
+        score = _merge_quality_score(prior, merged, fence)
         if score > best_score:
             best_score = score
             best_merged = merged
