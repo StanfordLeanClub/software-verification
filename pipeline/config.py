@@ -31,6 +31,8 @@ class PathsConfig:
 @dataclass(frozen=True)
 class LimitsConfig:
     max_prove_iterations: int
+    max_translate_attempts: int
+    max_generated_theorems: int
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,14 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     max_iter = lim.get("max_prove_iterations")
     if not isinstance(max_iter, int) or max_iter < 1:
         raise ValueError("limits.max_prove_iterations must be a positive integer")
+
+    max_tr = lim.get("max_translate_attempts", 4)
+    if not isinstance(max_tr, int) or max_tr < 1:
+        raise ValueError("limits.max_translate_attempts must be a positive integer")
+
+    max_th = lim.get("max_generated_theorems", 8)
+    if not isinstance(max_th, int) or max_th < 1:
+        raise ValueError("limits.max_generated_theorems must be a positive integer")
 
     gcc_exe = g.get("executable", "gcc")
     gcc_std = g.get("standard", "c99")
@@ -224,7 +234,11 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             lean_project_root=(base / lean_rel).resolve(),
             c_sources_dir=(base / c_src_rel).resolve(),
         ),
-        limits=LimitsConfig(max_prove_iterations=max_iter),
+        limits=LimitsConfig(
+            max_prove_iterations=max_iter,
+            max_translate_attempts=max_tr,
+            max_generated_theorems=max_th,
+        ),
         gcc=GccConfig(executable=gcc_exe, standard=gcc_std),
         timeouts=TimeoutsConfig(
             lean_seconds=fnum("lean_seconds", 120.0),

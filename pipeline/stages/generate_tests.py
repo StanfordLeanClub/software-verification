@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pipeline.generate_tests_validate import validate_paired_test_arguments
 from pipeline.llm_parse import lean_fence_then_c_fence
 from pipeline.model_client import ModelClient
 from pipeline.prompts.generate_tests import generate_tests_prompt
@@ -64,6 +65,23 @@ def run_generate_tests(
             c_assert_lines=c_lines,
             raw_response=raw,
             error_message="Parsed empty #eval or C lines from fences.",
+        )
+
+    pair_errors = validate_paired_test_arguments(
+        lean_eval_lines=eval_lines,
+        c_lines=c_lines,
+        function_name=function_name,
+    )
+    if pair_errors:
+        (run_dir / "stage_generate_tests_validation.txt").write_text(
+            "\n".join(pair_errors) + "\n", encoding="utf-8"
+        )
+        return GenerateTestsResult(
+            success=False,
+            lean_eval_blocks=eval_lines,
+            c_assert_lines=c_lines,
+            raw_response=raw,
+            error_message="Lean/C test arguments do not match: " + " | ".join(pair_errors),
         )
 
     return GenerateTestsResult(

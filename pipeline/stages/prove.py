@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pipeline.config import AppConfig
 from pipeline.harnesses.lean import run_lean_harness
-from pipeline.llm_parse import first_fence
+from pipeline.llm_parse import merge_prove_lean_response
 from pipeline.model_client import ModelClient
 from pipeline.prompts.prove import prove_prompt
 from pipeline.types import ProveIterationResult, ProveResult
@@ -76,7 +76,5 @@ def run_prove_loop(
         )
         raw = prove_client.complete(messages, stage=f"prove_{llm_round}")
         (run_dir / f"stage_prove_{llm_round:02d}_raw.txt").write_text(raw, encoding="utf-8")
-        new_mod = first_fence(raw, "lean")
-        if new_mod:
-            module = new_mod.strip()
+        module = merge_prove_lean_response(module, raw).strip()
         llm_round += 1

@@ -33,6 +33,9 @@ paths:
 
 limits:
   max_prove_iterations: 5
+  max_translate_attempts: 4
+  # Cap theorem/lemma declarations from generate_theorems (prompt + post-truncation).
+  max_generated_theorems: 8
 
 gcc:
   executable: "gcc"

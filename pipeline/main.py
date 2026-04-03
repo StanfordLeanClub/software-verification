@@ -10,7 +10,7 @@ Data flow
 3. GenerateTestsResult (lean_eval_blocks, c_assert_lines) and TranslateResult feed
    generate_theorems (theorems only need lean_defs).
 4. Assembly (this module) builds:
-   - a full Lean module: import Std, definitions, #eval lines, then theorem block;
+   - a full Lean module: import Mathlib, definitions, #eval lines, then theorem block;
    - a C program: includes + user C + main() with generated lines.
 5. Harnesses run in parallel logically: Lean `lake env lean` and gcc; both must succeed.
 6. CrossCheckResult compares RESULT lines from Lean stdout vs C stdout (trimmed, in order).
@@ -40,6 +40,8 @@ Configuration
 All runtime knobs live in pipeline/config.yaml (loaded via pipeline.config.load_config).
 The generate_tests stage uses `generate_tests_model` when set (e.g. Gemini OpenAI-compatible URL);
 omit that block to use the main `model` for test generation.
+`limits.max_generated_theorems` caps how many `theorem`/`lemma` declarations are requested and kept
+from the generate_theorems stage (prompt + truncation after the first Lean fence).
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ from pipeline.stages.generate_tests import run_generate_tests
 from pipeline.stages.generate_theorems import run_generate_theorems
 from pipeline.stages.prove import run_prove_loop
 from pipeline.stages.translate import run_translate
+from pipeline.llm_parse import GENERATED_THEOREMS_MARKER
 from pipeline.types import CrossCheckResult, HarnessResult
 
 
@@ -91,7 +94,7 @@ def build_lean_module(
     theorem_lean: str,
 ) -> str:
     parts: list[str] = [
-        "import Std",
+        "import Mathlib",
         "",
         lean_defs.strip(),
         "",
@@ -99,7 +102,7 @@ def build_lean_module(
     ]
     for line in lean_eval_blocks:
         parts.append(line.strip())
-    parts.extend(["", "/-! Generated theorems -/", theorem_lean.strip(), ""])
+    parts.extend(["", GENERATED_THEOREMS_MARKER, theorem_lean.strip(), ""])
     return "\n".join(parts)
 
 
@@ -153,7 +156,12 @@ def run_single_c_case(
 
     print("[stage] translate …")
     tr = run_translate(
-        client=client, c_source=c_src, function_name=function_name, run_dir=case_dir
+        client=client,
+        config=config,
+        c_source=c_src,
+        function_name=function_name,
+        run_dir=case_dir,
+        max_translate_attempts=config.limits.max_translate_attempts,
     )
     if not tr.success:
         print(f"[stage] translate FAILED: {tr.error_message}")
@@ -180,6 +188,7 @@ def run_single_c_case(
         lean_defs=tr.lean_defs,
         function_name=function_name,
         run_dir=case_dir,
+        max_theorems=config.limits.max_generated_theorems,
     )
     if not thr.success:
         print(f"[stage] generate_theorems FAILED: {thr.error_message}")

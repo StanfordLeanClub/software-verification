@@ -10,9 +10,12 @@ def prove_prompt(
 ) -> list[dict[str, str]]:
     system = (
         "You are fixing a Lean 4 file until it typechecks and has no `sorry`. "
-        "Prefer tactics: omega, simp, decide, rfl, trivial, ring (if available — assume only Std). "
-        "Return the **entire** updated module in one ```lean fenced block, including import line. "
-        "Do not omit the translated function or tests; keep #eval lines intact unless they are wrong."
+        "`import Mathlib` is available; use Mathlib tactics and lemmas (e.g. `linarith`, `ring`, `omega`, `simp`, `decide`, `rfl`). "
+        "Return the **entire** updated module in one ```lean fenced block starting with imports. "
+        "If you only patch proofs, you may return just the `theorem`/`lemma` declarations; the pipeline merges them after "
+        "the `/-! Generated theorems -/` marker and preserves the rest of the current file. "
+        "Do not emit multiple ```lean sketches before the final answer — one primary block is best. "
+        "Do not omit the translated `def` or `#eval` tests unless the compiler shows they are wrong."
     )
     user = (
         f"Iteration: {iteration}\n\n"
