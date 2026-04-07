@@ -65,3 +65,9 @@ class ProveResult:
     final_lean_path: Path | None
     history: list[ProveIterationResult]
     error_message: str | None = None
+    #: Top-level ``theorem``/``lemma`` count after the generated-theorems marker.
+    theorems_total: int = 0
+    #: Declarations whose proof is not stub ``by sorry`` (see ``theorem_proof_stats``).
+    theorems_proved: int = 0
+    #: Whether ``lake env lean`` succeeded on the final merged module.
+    lean_harness_ok: bool = False

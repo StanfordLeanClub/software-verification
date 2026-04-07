@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Download Goedel-Prover-V2-8B and emit a vLLM OpenAI-server launcher for the pipeline.
 
-The verification pipeline expects an OpenAI-compatible HTTP API (see ``prove_model`` in
-``pipeline/config.yaml``). This script:
+The verification pipeline expects an OpenAI-compatible HTTP API (see ``model_profiles`` /
+``model_profile`` or ``model`` / ``prove_model`` in ``pipeline/config.yaml``). This script:
 
 1. Pulls ``Goedel-LM/Goedel-Prover-V2-8B`` into ``models/Goedel-Prover-V2-8B`` (or ``--output-dir``).
 2. Writes ``scripts/run_goedel_vllm.sh`` with a ready-to-run ``vllm`` command.
-3. Prints the ``prove_model`` YAML snippet matching ``--served-model-name`` and ``--port``.
+3. Prints a YAML snippet matching ``--served-model-name`` and ``--port``.
 
 Requires: ``pip install huggingface_hub`` (listed in project ``requirements.txt``).
 Serving requires a Linux machine with NVIDIA GPU and a working ``vllm`` install (optional
@@ -224,12 +224,16 @@ def main() -> int:
         "\n[setup] Next steps:\n"
         f"  1. Start the server (Linux + NVIDIA GPU recommended):\n"
         f"       {launcher}\n"
-        "  2. Set ``prove_model`` in pipeline/config.yaml to:\n\n"
-        f"prove_model:\n"
-        f'  base_url: "{base_url}"\n'
-        f'  model_name: "{args.served_model_name}"\n'
-        "  api_key: \"\"\n"
-        "  # llm_seconds: 1800  # optional; long proofs\n\n"
+        "  2. In pipeline/config.yaml set ``model_profiles.goedel`` (or your profile name) to:\n\n"
+        f"model_profiles:\n"
+        f"  goedel:\n"
+        f'    base_url: "{base_url}"\n'
+        f'    model_name: "{args.served_model_name}"\n'
+        "    api_key: \"\"\n"
+        "model_profile: goedel\n"
+        "model: {}\n"
+        "prove_model: {}\n\n"
+        "     (Or set ``model`` / ``prove_model`` directly without ``model_profile``.)\n"
         "  3. Run the pipeline: python -m pipeline.main\n"
     )
     if sys.platform == "darwin":

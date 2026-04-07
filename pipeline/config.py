@@ -3,6 +3,12 @@
 Paths in YAML (results_dir, lean_project_root, c_sources_dir) are resolved
 relative to the directory that contains the config file — i.e. pipeline/ when
 using the default layout — not the process cwd.
+
+Optional ``model_profile`` selects a preset from ``model_profiles``; the chosen
+mapping is merged under ``model`` (and under a non-empty ``prove_model``) so
+you can switch backends by changing one key. CLI ``--model-profile`` overrides
+the YAML ``model_profile`` value. If ``model.api_key`` is empty and ``model.base_url``
+points at Mistral (``mistral.ai``), ``MISTRAL_API_KEY`` is read from the environment.
 """
 
 from __future__ import annotations
@@ -32,7 +38,11 @@ class PathsConfig:
 class LimitsConfig:
     max_prove_iterations: int
     max_translate_attempts: int
+    max_translate_tool_calls: int
+    max_prove_tool_calls: int
+    max_generate_tests_attempts: int
     max_generated_theorems: int
+    max_c_harness_repair_attempts: int
 
 
 @dataclass(frozen=True)
@@ -50,17 +60,23 @@ class TimeoutsConfig:
 
 @dataclass(frozen=True)
 class ProveModelConfig:
-    """OpenAI-compatible endpoint for the prove loop (e.g. local GPU / Goedel)."""
+    """OpenAI-compatible endpoint for the prove loop (e.g. Mistral Leanstral API or local vLLM).
+
+    ``reasoning_effort`` is sent as a top-level chat-completions field via the OpenAI client's
+    ``extra_body`` (Mistral: ``reasoning_effort`` ``high`` | ``none``). Omit or set to None for
+    servers that reject unknown JSON keys (e.g. many local vLLM setups).
+    """
 
     base_url: str
     model_name: str
     api_key: str
     llm_seconds: float
+    reasoning_effort: str | None
 
 
 @dataclass(frozen=True)
 class GenerateTestsModelConfig:
-    """OpenAI-compatible endpoint for generate_tests only (e.g. Gemini flash-lite)."""
+    """OpenAI-compatible endpoint for generate_tests / generate_theorems only (optional override)."""
 
     base_url: str
     model_name: str
@@ -79,7 +95,56 @@ class AppConfig:
     timeouts: TimeoutsConfig
 
 
-def load_config(config_path: Path | None = None) -> AppConfig:
+def _apply_model_profile(raw: dict, *, profile_override: str | None) -> None:
+    """Merge ``model_profiles[profile]`` into ``model`` and non-empty ``prove_model``."""
+
+    name_src = profile_override if profile_override is not None else raw.get("model_profile")
+    if name_src is None:
+        return
+    if not isinstance(name_src, str) or not name_src.strip():
+        return
+    name = name_src.strip()
+    profiles = raw.get("model_profiles")
+    if not isinstance(profiles, dict):
+        raise ValueError("model_profiles must be a mapping when model_profile is set")
+    if name not in profiles:
+        raise ValueError(
+            f"Unknown model_profile {name!r}; add it under model_profiles (keys: {sorted(profiles)!r})"
+        )
+    prof = profiles[name]
+    if not isinstance(prof, dict):
+        raise ValueError(f"model_profiles[{name!r}] must be a mapping")
+
+    bu = prof.get("base_url")
+    mn = prof.get("model_name")
+    if not bu or not isinstance(bu, str):
+        raise ValueError(f"model_profiles[{name!r}].base_url must be a non-empty string")
+    if not mn or not isinstance(mn, str):
+        raise ValueError(f"model_profiles[{name!r}].model_name must be a non-empty string")
+    pkey = prof.get("api_key", "") or ""
+    if not isinstance(pkey, str):
+        raise ValueError(f"model_profiles[{name!r}].api_key must be a string")
+
+    user_model = raw.get("model")
+    if user_model is None:
+        user_model = {}
+    elif not isinstance(user_model, dict):
+        raise ValueError("model must be a mapping")
+    raw["model"] = {**prof, **user_model}
+
+    pm = raw.get("prove_model")
+    if isinstance(pm, dict):
+        if not pm:
+            raw.pop("prove_model", None)
+        else:
+            raw["prove_model"] = {**prof, **pm}
+
+
+def load_config(
+    config_path: Path | None = None,
+    *,
+    model_profile: str | None = None,
+) -> AppConfig:
     if config_path is None:
         config_path = Path(__file__).resolve().parent / "config.yaml"
     config_path = config_path.resolve()
@@ -91,6 +156,8 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         raw = yaml.safe_load(f)
     if not isinstance(raw, dict):
         raise ValueError("config.yaml must be a mapping at the top level")
+
+    _apply_model_profile(raw, profile_override=model_profile)
 
     def req(section: str) -> dict:
         s = raw.get(section)
@@ -113,6 +180,8 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     api_key = m.get("api_key", "") or ""
     if not isinstance(api_key, str):
         raise ValueError("model.api_key must be a string")
+    if not api_key.strip() and "mistral.ai" in base_url.lower():
+        api_key = os.environ.get("MISTRAL_API_KEY", "")
 
     results_rel = p.get("results_dir", "results")
     lean_rel = p.get("lean_project_root", "lean_stub")
@@ -130,9 +199,25 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     if not isinstance(max_tr, int) or max_tr < 1:
         raise ValueError("limits.max_translate_attempts must be a positive integer")
 
+    max_tr_tools = lim.get("max_translate_tool_calls", 8)
+    if not isinstance(max_tr_tools, int) or max_tr_tools < 1:
+        raise ValueError("limits.max_translate_tool_calls must be a positive integer")
+
+    max_prove_tools = lim.get("max_prove_tool_calls", 6)
+    if not isinstance(max_prove_tools, int) or max_prove_tools < 1:
+        raise ValueError("limits.max_prove_tool_calls must be a positive integer")
+
+    max_tests_attempts = lim.get("max_generate_tests_attempts", 3)
+    if not isinstance(max_tests_attempts, int) or max_tests_attempts < 1:
+        raise ValueError("limits.max_generate_tests_attempts must be a positive integer")
+
     max_th = lim.get("max_generated_theorems", 8)
     if not isinstance(max_th, int) or max_th < 1:
         raise ValueError("limits.max_generated_theorems must be a positive integer")
+
+    max_c_repair = lim.get("max_c_harness_repair_attempts", 2)
+    if not isinstance(max_c_repair, int) or max_c_repair < 0:
+        raise ValueError("limits.max_c_harness_repair_attempts must be a non-negative integer")
 
     gcc_exe = g.get("executable", "gcc")
     gcc_std = g.get("standard", "c99")
@@ -147,6 +232,19 @@ def load_config(config_path: Path | None = None) -> AppConfig:
 
     llm_default = fnum("llm_seconds", 600.0)
 
+    def _parse_reasoning_effort(value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("prove_model.reasoning_effort must be a string, null, or omitted")
+        v = value.strip().lower()
+        if v in ("high", "none"):
+            return v
+        raise ValueError(
+            "prove_model.reasoning_effort must be 'high', 'none', or omitted "
+            "(Mistral adjustable reasoning; omit for OpenAI-compatible servers that reject it)"
+        )
+
     pm_raw = raw.get("prove_model")
     if pm_raw is None:
         prove_cfg = ProveModelConfig(
@@ -154,6 +252,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             model_name=model_name,
             api_key=api_key,
             llm_seconds=llm_default,
+            reasoning_effort=None,
         )
     elif isinstance(pm_raw, dict):
         pb = pm_raw.get("base_url") or base_url
@@ -165,6 +264,8 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         pkey = pm_raw.get("api_key", "") or ""
         if not isinstance(pkey, str):
             raise ValueError("prove_model.api_key must be a string")
+        if not pkey.strip():
+            pkey = api_key
         p_llm = pm_raw.get("llm_seconds")
         if p_llm is None:
             prove_llm = llm_default
@@ -177,6 +278,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             model_name=pname,
             api_key=pkey,
             llm_seconds=prove_llm,
+            reasoning_effort=_parse_reasoning_effort(pm_raw.get("reasoning_effort")),
         )
     else:
         raise ValueError("prove_model must be a mapping or omitted")
@@ -204,7 +306,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         if not isinstance(gkey, str):
             raise ValueError("generate_tests_model.api_key must be a string")
         if not gkey.strip():
-            gkey = os.environ.get("GEMINI_API_KEY", "")
+            gkey = api_key
         g_llm = gtm_raw.get("llm_seconds")
         if g_llm is None:
             tests_llm = llm_default
@@ -237,7 +339,11 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         limits=LimitsConfig(
             max_prove_iterations=max_iter,
             max_translate_attempts=max_tr,
+            max_translate_tool_calls=max_tr_tools,
+            max_prove_tool_calls=max_prove_tools,
+            max_generate_tests_attempts=max_tests_attempts,
             max_generated_theorems=max_th,
+            max_c_harness_repair_attempts=max_c_repair,
         ),
         gcc=GccConfig(executable=gcc_exe, standard=gcc_std),
         timeouts=TimeoutsConfig(

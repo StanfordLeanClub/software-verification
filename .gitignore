@@ -13,3 +13,4 @@ elan-init.sh
 .env.local
 .DS_Store
 TODO.md
+.vscode/

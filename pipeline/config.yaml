@@ -1,29 +1,37 @@
-model:
-  base_url: "http://127.0.0.1:8000/v1"
-  model_name: "goedel-prover-v2-8b"
-  api_key: ""
+# Pick one backend for translate / generate_theorems / prove (OpenAI-compatible server).
+# Switch by changing only `model_profile` (or run with --model-profile goedel).
+model_profile: leanstral
 
-# Prove loop only: use a separate OpenAI-compatible server for a local GPU model (e.g. Goedel).
-# Prep: python scripts/setup_goedel_prover.py then scripts/run_goedel_vllm.sh (Linux+CUDA typical).
-# Defaults below match `model` so one endpoint works; point prove_model at the Goedel server when it runs.
+model_profiles:
+  # Mistral Leanstral (Lean 4) — https://docs.mistral.ai/models/leanstral-26-03
+  # api_key may be empty if MISTRAL_API_KEY is set in the environment.
+  leanstral:
+    base_url: "https://api.mistral.ai/v1"
+    model_name: "labs-leanstral-2603"
+    api_key: ""
+  goedel:
+    base_url: "http://127.0.0.1:8000/v1"
+    model_name: "goedel-prover-v2-8b"
+    api_key: ""
+  # Example: vLLM or another server; model_name must match --served-model-name (or provider id).
+  qwen3_8b:
+    base_url: "http://127.0.0.1:8001/v1"
+    model_name: "Qwen3-8B"
+    api_key: ""
+
+# Merged on top of the selected model_profiles[model_profile] (optional overrides).
+model: {}
+
+# Merged on top of the same profile when non-empty; omit or use {} to inherit from `model` after merge.
+# Local Goedel: python scripts/setup_goedel_prover.py then scripts/run_goedel_vllm.sh; set model_profile: goedel.
+# reasoning_effort: Mistral chat API (high = thinking trace + answer; none = minimal). Sent via extra_body.
+# For local prove endpoints (e.g. goedel on vLLM), use `prove_model: {}` so this block is omitted, or set
+# reasoning_effort: null here after merging a profile — unknown JSON keys often make local servers 400.
 prove_model:
-  base_url: "http://127.0.0.1:8000/v1"
-  model_name: "goedel-prover-v2-8b"
+  reasoning_effort: high
 
-
-  api_key: ""
-  # Optional; omit to use timeouts.llm_seconds (long prove generations may need a larger value).
-  # llm_seconds: 1800
-
-# Test generation only: OpenAI-compatible Gemini API. Cheapest Gemini 3.x tier (Flash-Lite preview).
-# Omit this block to use the same endpoint as `model` for generate_tests. api_key may be empty if
-# GEMINI_API_KEY is set. Verify model id against https://ai.google.dev/pricing (ids change over time).
-generate_tests_model:
-  base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
-  model_name: "gemini-3.1-flash-lite-preview"
-  api_key: ""
-  # Optional; omit to use timeouts.llm_seconds
-  # llm_seconds: 120
+# Optional: separate OpenAI-compatible endpoint for generate_tests / generate_theorems only.
+# Omit this block to use the same `model` as translate (e.g. Leanstral under model_profile).
 
 paths:
   # Relative to the directory containing this config file (pipeline/).
@@ -32,10 +40,20 @@ paths:
   c_sources_dir: "c_sources"
 
 limits:
-  max_prove_iterations: 5
+  # multiplied by max_prove_tool_calls = total tool budget
+  max_prove_iterations: 10
   max_translate_attempts: 4
+  # lean_check tool-call budget per translate agentic session (model-driven iteration).
+  max_translate_tool_calls: 8
+  # tool calls between forced commit injections
+  max_prove_tool_calls: 6
+  # Retry budget for the generate_tests stage (validation errors).
+  max_generate_tests_attempts: 3
   # Cap theorem/lemma declarations from generate_theorems (prompt + post-truncation).
-  max_generated_theorems: 8
+  max_generated_theorems: 4
+  # Extra outer retries when the C harness itself fails (compile/run errors).
+  # Each retry re-runs generate_tests with the compiler error as repair context.
+  max_c_harness_repair_attempts: 2
 
 gcc:
   executable: "gcc"

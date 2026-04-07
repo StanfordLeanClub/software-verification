@@ -14,9 +14,11 @@ Data flow
    - a C program: includes + user C + main() with generated lines.
 5. Harnesses run in parallel logically: Lean `lake env lean` and gcc; both must succeed.
 6. CrossCheckResult compares RESULT lines from Lean stdout vs C stdout (trimmed, in order).
-7. ProveResult: proving loop rewrites the full Lean module via the prove-model LLM (e.g. local
-   GPU Goedel at `prove_model` in config) using compiler output until `lake env lean` succeeds
-   and the module text contains no `sorry`, or the configured max LLM rounds is exceeded.
+7. ProveResult: proving loop merges `theorem`/`lemma` text from the prove-model LLM (per-name,
+   preferring the last ```lean fence that contains each name, with earlier fences as fallback) while
+   keeping the prefix through `/-! Generated theorems -/` fixed, then reports how many theorems are
+   non-stub (not `by sorry`) vs total. Full success requires `lake env lean` to succeed with no
+   remaining `sorry` (within the configured prove tool budget).
 
 Structured results (see pipeline/types.py)
 ------------------------------------------
@@ -28,7 +30,7 @@ Structured results (see pipeline/types.py)
 - ProveIterationResult: iteration, lean_module, harness_success, sorry_remaining,
   compiler_messages
 - ProveResult: success, iterations_used (LLM rounds consumed), final_lean_path?, history,
-  error_message?
+  error_message?, theorems_total, theorems_proved (no stub sorry), lean_harness_ok
 
 Test agreement protocol
 -----------------------
@@ -38,8 +40,12 @@ Lean uses #eval with IO.println; C uses printf (and may assert the same values).
 Configuration
 -------------
 All runtime knobs live in pipeline/config.yaml (loaded via pipeline.config.load_config).
-The generate_tests stage uses `generate_tests_model` when set (e.g. Gemini OpenAI-compatible URL);
-omit that block to use the main `model` for test generation.
+Set ``model_profile`` to a key under ``model_profiles`` to swap the main/prove OpenAI-compatible
+endpoint in one place (e.g. leanstral vs local Goedel); optional ``--model-profile NAME`` overrides YAML.
+Non-empty ``prove_model`` may set ``reasoning_effort`` (``high`` / ``none``) for Mistral-style chat
+completions; omit it for local servers that reject unknown JSON fields.
+Optional `generate_tests_model` overrides the endpoint for generate_tests and generate_theorems;
+omit it to use the main `model` (same as translate).
 `limits.max_generated_theorems` caps how many `theorem`/`lemma` declarations are requested and kept
 from the generate_theorems stage (prompt + truncation after the first Lean fence).
 """
@@ -169,22 +175,10 @@ def run_single_c_case(
     print("[stage] translate OK")
     (case_dir / "translated_defs.lean").write_text(tr.lean_defs, encoding="utf-8")
 
-    print("[stage] generate_tests …")
-    gr = run_generate_tests(
-        tests_client=tests_client,
-        c_source=c_src,
-        lean_defs=tr.lean_defs,
-        function_name=function_name,
-        run_dir=case_dir,
-    )
-    if not gr.success:
-        print(f"[stage] generate_tests FAILED: {gr.error_message}")
-        return 1
-    print("[stage] generate_tests OK")
-
     print("[stage] generate_theorems …")
     thr = run_generate_theorems(
-        client=client,
+        client=tests_client,
+        c_source=c_src,
         lean_defs=tr.lean_defs,
         function_name=function_name,
         run_dir=case_dir,
@@ -195,31 +189,78 @@ def run_single_c_case(
         return 1
     print("[stage] generate_theorems OK")
 
-    lean_module = build_lean_module(
-        lean_defs=tr.lean_defs,
-        lean_eval_blocks=gr.lean_eval_blocks,
-        theorem_lean=thr.theorem_lean,
-    )
-    (case_dir / "module_before_prove.lean").write_text(lean_module, encoding="utf-8")
-
+    # Test generation + harness loop.
+    # If the C harness fails due to formatting errors in the generated test code
+    # (e.g. boilerplate left in, wrong argument style), we feed the compiler
+    # error back into generate_tests and retry.  Translation failures (Lean
+    # harness errors) are not retried here — those indicate a faithfulness issue.
+    c_repair_errors: list[str] = []
+    gr = None
+    lean_h = None
+    c_h = None
+    c_prog = ""
     lean_path = case_dir / "verify.lean"
-    print("[harness] Lean (tests + sorry theorems) …")
-    lean_h = run_lean_harness(config=config, module_text=lean_module, lean_file=lean_path)
-    if not lean_h.success:
-        print("[harness] Lean FAILED")
-        print(lean_h.stderr or lean_h.stdout)
-        return 1
-    print("[harness] Lean OK")
-
-    c_prog = build_c_program(c_source=c_src, c_assert_lines=gr.c_assert_lines)
+    lean_module = ""
     c_build = case_dir / "test.c"
     exe_path = case_dir / "test_bin"
-    print("[harness] C compile & run …")
-    c_h = run_c_harness(config=config, c_source=c_prog, c_file=c_build, exe_path=exe_path)
-    if not c_h.success:
-        print("[harness] C FAILED")
-        print(c_h.stderr or c_h.stdout)
-        return 1
+    max_c_attempts = config.limits.max_c_harness_repair_attempts + 1
+
+    for c_attempt in range(max_c_attempts):
+        label = "[stage] generate_tests …" if c_attempt == 0 else f"[stage] generate_tests (C repair {c_attempt}) …"
+        print(label)
+        gr = run_generate_tests(
+            tests_client=tests_client,
+            c_source=c_src,
+            lean_defs=tr.lean_defs,
+            function_name=function_name,
+            run_dir=case_dir,
+            max_attempts=config.limits.max_generate_tests_attempts,
+            initial_errors=c_repair_errors if c_repair_errors else None,
+        )
+        if not gr.success:
+            print(f"[stage] generate_tests FAILED: {gr.error_message}")
+            return 1
+        print("[stage] generate_tests OK")
+
+        lean_module = build_lean_module(
+            lean_defs=tr.lean_defs,
+            lean_eval_blocks=gr.lean_eval_blocks,
+            theorem_lean=thr.theorem_lean,
+        )
+        if c_attempt == 0:
+            (case_dir / "module_before_prove.lean").write_text(lean_module, encoding="utf-8")
+
+        print("[harness] Lean (tests + sorry theorems) …")
+        lean_h = run_lean_harness(config=config, module_text=lean_module, lean_file=lean_path)
+        if not lean_h.success:
+            print("[harness] Lean FAILED")
+            print(lean_h.stderr or lean_h.stdout)
+            return 1
+        print("[harness] Lean OK")
+
+        c_prog = build_c_program(c_source=c_src, c_assert_lines=gr.c_assert_lines)
+        print("[harness] C compile & run …")
+        c_h = run_c_harness(config=config, c_source=c_prog, c_file=c_build, exe_path=exe_path)
+        if c_h.success:
+            break
+
+        c_err = (c_h.stderr or c_h.stdout or "").strip()
+        if c_attempt + 1 < max_c_attempts:
+            print(f"[harness] C attempt {c_attempt + 1} FAILED — retrying test generation …")
+            print(c_err)
+            c_repair_errors = [
+                f"The generated C test statements failed to compile or run:\n{c_err}\n\n"
+                "Fix the C block: it must contain ONLY bare printf/assert statements with "
+                "inline integer literals. No #include directives, no function definitions, "
+                "no main() wrapper, no variable declarations."
+            ]
+        else:
+            print("[harness] C FAILED")
+            print(c_err)
+            return 1
+
+    assert gr is not None and lean_h is not None and c_h is not None
+
     print("[harness] C OK")
 
     print("[stage] cross_check RESULT lines …")
@@ -237,10 +278,23 @@ def run_single_c_case(
         run_dir=case_dir,
         lean_file=case_dir / "verify_proved.lean",
     )
+    ratio = (
+        f"{pr.theorems_proved}/{pr.theorems_total}"
+        if pr.theorems_total
+        else "—/—"
+    )
     if pr.success:
-        print(f"[stage] prove OK (LLM rounds used: {pr.iterations_used})")
+        print(
+            f"[stage] prove OK — theorems {ratio} complete, Lean harness OK "
+            f"(LLM merges: {pr.iterations_used})"
+        )
     else:
-        print(f"[stage] prove FAILED: {pr.error_message}")
+        harness_note = "Lean harness OK" if pr.lean_harness_ok else "Lean harness FAILED"
+        print(
+            f"[stage] prove FAILED — theorems {ratio} without stub sorry; {harness_note}"
+        )
+        if pr.error_message:
+            print(f"[stage] prove detail: {pr.error_message}")
         return 1
 
     final_lean = pr.history[-1].lean_module if pr.history else lean_module
@@ -256,6 +310,13 @@ def main() -> int:
         type=Path,
         default=None,
         help="Path to config.yaml (default: pipeline/config.yaml next to this file)",
+    )
+    parser.add_argument(
+        "--model-profile",
+        dest="model_profile",
+        default=None,
+        metavar="NAME",
+        help="Override config model_profile (must exist under model_profiles in YAML)",
     )
     parser.add_argument(
         "--c-dir",
@@ -277,7 +338,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    config = load_config(args.config)
+    config = load_config(args.config, model_profile=args.model_profile)
     run_dir = _new_run_dir(config.paths.results_dir)
     log_path = run_dir / "llm_calls.jsonl"
 
@@ -287,6 +348,9 @@ def main() -> int:
         llm_timeout=config.timeouts.llm_seconds,
     )
     pm = config.prove_model
+    prove_extra = (
+        {"reasoning_effort": pm.reasoning_effort} if pm.reasoning_effort else None
+    )
     prove_client = ModelClient(
         log_path,
         model=ModelConfig(
@@ -295,6 +359,7 @@ def main() -> int:
             api_key=pm.api_key,
         ),
         llm_timeout=pm.llm_seconds,
+        extra_chat_body=prove_extra,
     )
     gtm = config.generate_tests_model
     tests_client = ModelClient(
@@ -317,8 +382,10 @@ def main() -> int:
         print("[pipeline] No .c files found; check --c-dir / paths.c_sources_dir.", file=sys.stderr)
         return 1
 
+    failed_cases: list[str] = []
     for c_file in c_files:
         fn = args.function_name if args.function_name is not None else c_file.stem
+        cid = _case_id(c_root, c_file)
         rc = run_single_c_case(
             config=config,
             client=client,
@@ -330,9 +397,16 @@ def main() -> int:
             function_name=fn,
         )
         if rc != 0:
-            return rc
+            failed_cases.append(cid)
+            print(f"[pipeline] Case {cid!r} failed; continuing with remaining .c files …")
 
     print(f"[pipeline] Artifacts: {run_dir}")
+    if failed_cases:
+        print(
+            f"[pipeline] Finished with {len(failed_cases)} failed case(s): {', '.join(failed_cases)}",
+            file=sys.stderr,
+        )
+        return 1
     print("[pipeline] Done.")
     return 0
 
