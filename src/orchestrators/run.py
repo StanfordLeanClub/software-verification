@@ -18,10 +18,11 @@ from pathlib import Path
 from tqdm import tqdm
 
 # Configuration
-RESULTS_DIR = Path(__file__).parent / "results"
-ENVS_DIR = Path(__file__).parent / "envs"
-WORKER_DIR_PREFIX = Path(__file__).parent / "worker_"
-HYPO_COMMAND = Path(__file__).parent / "hypo.md"
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+RESULTS_DIR = REPO_ROOT / "output" / "results"
+ENVS_DIR = REPO_ROOT / "output" / "envs"
+WORKER_DIR_PREFIX = REPO_ROOT / "output" / "worker_"
+HYPO_COMMAND = REPO_ROOT / "src" / "prompts" / "hypo.md"
 MAX_WORKERS = 20
 
 RESULTS_DIR.mkdir(exist_ok=True)
@@ -502,6 +503,6 @@ def main():
     )
 
 
-# example usage: `python run.py packages.json --max-workers 1 --model sonnet`
+# example usage: `python orchestrators/run.py packages.json --max-workers 1 --model sonnet`
 if __name__ == "__main__":
     main()

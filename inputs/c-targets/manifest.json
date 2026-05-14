@@ -1,0 +1,33 @@
+{
+  "demo": {
+    "source_dir": "inputs/c-targets/demo",
+    "functions": [
+      {"name": "gcd",   "file": "gcd.c"},
+      {"name": "lcm",   "file": "lcm.c"},
+      {"name": "isqrt", "file": "isqrt.c"}
+    ]
+  },
+  "bitops": {
+    "source_dir": "inputs/c-targets/bitops",
+    "functions": [
+      {"name": "popcount32", "file": "bitops.c"},
+      {"name": "clz32",      "file": "bitops.c"},
+      {"name": "ctz32",      "file": "bitops.c"}
+    ]
+  },
+  "xxhash": {
+    "source_dir": "inputs/c-targets/xxhash",
+    "include_dirs": ["inputs/c-targets/xxhash"],
+    "extra_cflags": "-O2",
+    "functions": [
+      {"name": "XXH32", "file": "xxhash.c"},
+      {"name": "XXH64", "file": "xxhash.c"}
+    ]
+  },
+  "crc32c": {
+    "source_dir": "inputs/c-targets/crc32c",
+    "functions": [
+      {"name": "crc32c", "file": "crc32c.c"}
+    ]
+  }
+}
